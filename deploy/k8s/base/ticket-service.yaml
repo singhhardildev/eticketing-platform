@@ -1,0 +1,89 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ticket-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: ticket-service }
+  template:
+    metadata:
+      labels: { app: ticket-service, tier: api }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # Runs EF Core migrations and seeds the backoffice admin before the API starts.
+        - name: migrate
+          image: eticketing/ticket-service
+          args: ['migrate']
+          envFrom: [{ configMapRef: { name: ticket-config } }]
+          env:
+            - name: TICKETS_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: TICKETS_DB_PASSWORD } }
+            - name: TICKETS_DB_CONNECTION
+              value: Host=postgres;Database=tickets;Username=tickets;Password=$(TICKETS_DB_PASSWORD);GSS Encryption Mode=Disable
+            - name: PUBLIC_API_KEYS
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: PUBLIC_API_KEY } }
+            - name: TICKET_INTERNAL_SECRET
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: TICKET_INTERNAL_SECRET } }
+            - name: INTERNAL_CLIENTS
+              value: payment-service:$(TICKET_INTERNAL_SECRET)
+            - name: ADMIN_JWT_PRIVATE_KEY
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: ADMIN_JWT_PRIVATE_KEY } }
+            - name: ADMIN_EMAIL
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: ADMIN_EMAIL } }
+            - name: ADMIN_PASSWORD
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: ADMIN_PASSWORD } }
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { memory: 256Mi }
+      containers:
+        - name: api
+          image: eticketing/ticket-service
+          envFrom: [{ configMapRef: { name: ticket-config } }]
+          env:
+            - name: TICKETS_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: TICKETS_DB_PASSWORD } }
+            - name: TICKETS_DB_CONNECTION
+              value: Host=postgres;Database=tickets;Username=tickets;Password=$(TICKETS_DB_PASSWORD);GSS Encryption Mode=Disable
+            - name: PUBLIC_API_KEYS
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: PUBLIC_API_KEY } }
+            - name: TICKET_INTERNAL_SECRET
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: TICKET_INTERNAL_SECRET } }
+            - name: INTERNAL_CLIENTS
+              value: payment-service:$(TICKET_INTERNAL_SECRET)
+            - name: ADMIN_JWT_PRIVATE_KEY
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: ADMIN_JWT_PRIVATE_KEY } }
+          ports:
+            - { containerPort: 8080, name: http }
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            initialDelaySeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { memory: 256Mi }
+          securityContext: *locked
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ticket-service
+spec:
+  selector: { app: ticket-service }
+  ports:
+    - { name: http, port: 8080, targetPort: http }

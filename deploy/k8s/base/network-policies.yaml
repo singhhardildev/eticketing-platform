@@ -1,0 +1,60 @@
+# Nothing reaches a pod unless a rule below allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# The ingress controller (Traefik, kube-system) may reach the web app and the three public APIs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-ingress-controller
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app, operator: In, values: [web, ticket-service, payment-service, ledger-service] }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: traefik }
+      ports:
+        - { port: 8080, protocol: TCP }
+---
+# Only the payment service calls the internal endpoints of the ticket and ledger services.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-payment-to-internal-apis
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app, operator: In, values: [ticket-service, ledger-service] }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: payment-service }
+      ports:
+        - { port: 8080, protocol: TCP }
+---
+# Only the API pods reach Postgres.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-apis-to-postgres
+spec:
+  podSelector:
+    matchLabels: { app: postgres }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { tier: api }
+      ports:
+        - { port: 5432, protocol: TCP }

@@ -1,0 +1,55 @@
+[project]
+name = "ledger-service"
+version = "1.0.0"
+description = "Append-only, hash-chained double-entry ledger for the e-ticketing platform"
+requires-python = ">=3.14"
+dependencies = [
+    "alembic>=1.16",
+    "fastapi>=0.120",
+    "psycopg[binary]>=3.2",
+    "pydantic>=2.12",
+    "pydantic-settings>=2.11",
+    "pyjwt[crypto]>=2.10",
+    "sqlalchemy>=2.0.44",
+    "uvicorn[standard]>=0.38",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28",
+    "mypy>=1.18",
+    "pytest>=8.4",
+    "pytest-cov>=7.0",
+    "ruff>=0.14",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<1"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "ledger"
+
+[tool.ruff]
+line-length = 110
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "N", "SIM", "RUF", "ASYNC", "DTZ", "PL"]
+ignore = ["PLR0911", "PLR0913", "PLR2004", "S101"]
+
+[tool.ruff.lint.per-file-ignores]
+# The app factory registers every route in one place.
+"src/ledger/app.py" = ["PLR0915"]
+"tests/**" = ["S105", "S106", "PLR0915", "S608"]
+"migrations/**" = ["E501"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+packages = ["ledger"]
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

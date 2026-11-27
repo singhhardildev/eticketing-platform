@@ -1,0 +1,122 @@
+# Local stack: `./scripts/generate-secrets.sh .env && docker compose up --build`, then http://localhost:8080
+name: eticketing
+
+# Each container gets only the values it needs; compose reads them from .env for interpolation.
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TICKETS_DB_PASSWORD: ${TICKETS_DB_PASSWORD}
+      PAYMENTS_DB_PASSWORD: ${PAYMENTS_DB_PASSWORD}
+      LEDGER_OWNER_PASSWORD: ${LEDGER_OWNER_PASSWORD}
+      LEDGER_APP_PASSWORD: ${LEDGER_APP_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Over TCP: during first-run init Postgres listens on its socket only, so this stays red until
+      # the init script (roles and databases) has finished and the real server is up.
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U postgres']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    mem_limit: 512m
+
+  ticket-migrate:
+    build: services/ticket-service
+    image: eticketing/ticket-service:local
+    command: ['migrate']
+    environment:
+      TICKETS_DB_CONNECTION: Host=postgres;Database=tickets;Username=tickets;Password=${TICKETS_DB_PASSWORD};GSS Encryption Mode=Disable
+      PUBLIC_API_KEYS: ${PUBLIC_API_KEY}
+      INTERNAL_CLIENTS: payment-service:${TICKET_INTERNAL_SECRET}
+      ADMIN_JWT_PRIVATE_KEY: ${ADMIN_JWT_PRIVATE_KEY}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  ticket-service:
+    image: eticketing/ticket-service:local
+    environment:
+      TICKETS_DB_CONNECTION: Host=postgres;Database=tickets;Username=tickets;Password=${TICKETS_DB_PASSWORD};GSS Encryption Mode=Disable
+      PUBLIC_API_KEYS: ${PUBLIC_API_KEY}
+      INTERNAL_CLIENTS: payment-service:${TICKET_INTERNAL_SECRET}
+      ADMIN_JWT_PRIVATE_KEY: ${ADMIN_JWT_PRIVATE_KEY}
+    depends_on:
+      ticket-migrate: { condition: service_completed_successfully }
+    mem_limit: 384m
+    restart: unless-stopped
+
+  payment-migrate:
+    build: { context: ., dockerfile: services/payment-service/Dockerfile }
+    image: eticketing/payment-service:local
+    command: ['node', 'dist/migrate.js']
+    environment:
+      PAYMENTS_DB_URL: postgres://payments:${PAYMENTS_DB_PASSWORD}@postgres:5432/payments
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  payment-service:
+    image: eticketing/payment-service:local
+    environment:
+      PAYMENTS_DB_URL: postgres://payments:${PAYMENTS_DB_PASSWORD}@postgres:5432/payments
+      PUBLIC_API_KEYS: ${PUBLIC_API_KEY}
+      IDEMPOTENCY_HMAC_KEY: ${IDEMPOTENCY_HMAC_KEY}
+      TICKET_SERVICE_URL: http://ticket-service:8080
+      TICKET_SERVICE_CLIENT_ID: payment-service
+      TICKET_SERVICE_CLIENT_SECRET: ${TICKET_INTERNAL_SECRET}
+      LEDGER_SERVICE_URL: http://ledger-service:8080
+      LEDGER_SERVICE_CLIENT_ID: payment-service
+      LEDGER_SERVICE_CLIENT_SECRET: ${LEDGER_INTERNAL_SECRET}
+      ADMIN_JWT_PUBLIC_KEY: ${ADMIN_JWT_PUBLIC_KEY}
+    depends_on:
+      payment-migrate: { condition: service_completed_successfully }
+    mem_limit: 256m
+    restart: unless-stopped
+
+  ledger-migrate:
+    build: services/ledger-service
+    image: eticketing/ledger-service:local
+    command: ['alembic', '-c', '/app/alembic.ini', 'upgrade', 'head']
+    environment:
+      LEDGER_MIGRATIONS_DB_URL: postgresql+psycopg://ledger:${LEDGER_OWNER_PASSWORD}@postgres:5432/ledger
+      LEDGER_APP_ROLE: ledger_app
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  ledger-service:
+    image: eticketing/ledger-service:local
+    environment:
+      LEDGER_DB_URL: postgresql+psycopg://ledger_app:${LEDGER_APP_PASSWORD}@postgres:5432/ledger
+      INTERNAL_CLIENTS: payment-service:${LEDGER_INTERNAL_SECRET}
+      ADMIN_JWT_PUBLIC_KEY: ${ADMIN_JWT_PUBLIC_KEY}
+      LEDGER_SIGNING_KEY: ${LEDGER_SIGNING_KEY}
+    depends_on:
+      ledger-migrate: { condition: service_completed_successfully }
+    mem_limit: 256m
+    restart: unless-stopped
+
+  web:
+    build: { context: ., dockerfile: web/Dockerfile }
+    image: eticketing/web:local
+    environment:
+      PUBLIC_API_KEY: ${PUBLIC_API_KEY}
+    mem_limit: 64m
+    restart: unless-stopped
+
+  gateway:
+    image: nginxinc/nginx-unprivileged:1.29-alpine
+    volumes:
+      - ./deploy/compose/gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - '127.0.0.1:${GATEWAY_PORT:-8080}:8080'
+    depends_on: [ticket-service, payment-service, ledger-service, web]
+    mem_limit: 64m
+    restart: unless-stopped
+
+volumes:
+  pgdata:

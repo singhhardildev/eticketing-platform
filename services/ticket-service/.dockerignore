@@ -1,0 +1,7 @@
+**/bin/
+**/obj/
+**/TestResults/
+tests/
+*.pem
+*.key
+.env*

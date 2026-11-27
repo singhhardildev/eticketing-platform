@@ -1,0 +1,11 @@
+pnpm-lock.yaml
+**/dist/**
+**/coverage/**
+**/bin/**
+**/obj/**
+**/drizzle/meta/**
+**/.venv/**
+**/playwright-report/**
+**/test-results/**
+services/ticket-service/**
+services/ledger-service/**

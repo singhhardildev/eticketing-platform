@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: payment-service }
+  template:
+    metadata:
+      labels: { app: payment-service, tier: api }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: migrate
+          image: eticketing/payment-service
+          command: ['node', 'dist/migrate.js']
+          env:
+            - name: PAYMENTS_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: PAYMENTS_DB_PASSWORD } }
+            - name: PAYMENTS_DB_URL
+              value: postgres://payments:$(PAYMENTS_DB_PASSWORD)@postgres:5432/payments
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { memory: 192Mi }
+      containers:
+        - name: api
+          image: eticketing/payment-service
+          envFrom: [{ configMapRef: { name: payment-config } }]
+          env:
+            - name: PAYMENTS_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: PAYMENTS_DB_PASSWORD } }
+            - name: PAYMENTS_DB_URL
+              value: postgres://payments:$(PAYMENTS_DB_PASSWORD)@postgres:5432/payments
+            - name: PUBLIC_API_KEYS
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: PUBLIC_API_KEY } }
+            - name: IDEMPOTENCY_HMAC_KEY
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: IDEMPOTENCY_HMAC_KEY } }
+            - name: TICKET_SERVICE_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: TICKET_INTERNAL_SECRET } }
+            - name: LEDGER_SERVICE_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: LEDGER_INTERNAL_SECRET } }
+            - name: ADMIN_JWT_PUBLIC_KEY
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: ADMIN_JWT_PUBLIC_KEY } }
+          ports:
+            - { containerPort: 8080, name: http }
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            initialDelaySeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { memory: 256Mi }
+          securityContext: *locked
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-service
+spec:
+  selector: { app: payment-service }
+  ports:
+    - { name: http, port: 8080, targetPort: http }

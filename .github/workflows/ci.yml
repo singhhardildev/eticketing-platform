@@ -1,0 +1,197 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Formatting, lint and typecheck for the TypeScript packages. No database needed, so it runs in parallel.
+  checks-node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with: { node-version: latest, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm --filter @eticketing/payment-service lint
+      - run: pnpm --filter @eticketing/payment-service typecheck
+      - run: pnpm --filter @eticketing/web lint
+      - run: pnpm --filter @eticketing/web typecheck
+      - run: pnpm --filter @eticketing/web test
+      - run: pnpm --filter @eticketing/web build
+      - run: pnpm --filter @eticketing/e2e exec tsc --noEmit
+
+  payment-service:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      TEST_DATABASE_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with: { node-version: latest, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: Unit + integration tests (real Postgres) with coverage
+        run: pnpm --filter @eticketing/payment-service test:coverage
+      - run: pnpm --filter @eticketing/payment-service build
+      - name: Coverage summary
+        if: always()
+        run: |
+          node -e "const s=require('./services/payment-service/coverage/coverage-summary.json').total;
+          const line=(k)=>'| '+k+' | '+s[k].pct+'% |';
+          console.log(['### payment-service coverage','| metric | % |','|---|---|',line('lines'),line('statements'),line('functions'),line('branches')].join('\n'))" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: coverage-payment-service, path: services/payment-service/coverage/ }
+
+  ticket-service:
+    runs-on: ubuntu-latest
+    defaults:
+      run: { working-directory: services/ticket-service }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: '10.0.x' }
+      - run: dotnet restore TicketService.slnx
+      - name: Format (lint)
+        run: dotnet format TicketService.slnx --verify-no-changes --no-restore
+      - run: dotnet build TicketService.slnx --no-restore -c Release
+      - name: Unit + integration tests (Testcontainers Postgres) with coverage
+        run: >-
+          dotnet test TicketService.slnx --no-build -c Release
+          --collect:"XPlat Code Coverage" --results-directory ./TestResults
+      - name: Coverage summary
+        if: always()
+        run: |
+          f=$(find TestResults -name coverage.cobertura.xml | head -1)
+          rate=$(grep -o 'line-rate="[0-9.]*"' "$f" | head -1 | grep -o '[0-9.]*')
+          echo "### ticket-service coverage: $(awk "BEGIN{printf \"%.1f\", $rate*100}")% lines" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: coverage-ticket-service, path: services/ticket-service/TestResults/ }
+
+  ledger-service:
+    runs-on: ubuntu-latest
+    defaults:
+      run: { working-directory: services/ledger-service }
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      TEST_DATABASE_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run mypy
+      - name: Unit + integration tests (real Postgres) with coverage
+        run: uv run pytest --cov=ledger --cov-report=term --cov-report=xml
+      - name: Coverage summary
+        if: always()
+        run: |
+          rate=$(grep -o 'line-rate="[0-9.]*"' coverage.xml | head -1 | grep -o '[0-9.]*')
+          echo "### ledger-service coverage: $(awk "BEGIN{printf \"%.1f\", $rate*100}")% lines" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: coverage-ledger-service, path: services/ledger-service/coverage.xml }
+
+  # One runner per image, so wall-clock is the slowest image, not the sum. Pushed to GHCR from main only.
+  images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {
+              name: ticket-service,
+              context: services/ticket-service,
+              file: services/ticket-service/Dockerfile,
+            }
+          - { name: payment-service, context: ., file: services/payment-service/Dockerfile }
+          - {
+              name: ledger-service,
+              context: services/ledger-service,
+              file: services/ledger-service/Dockerfile,
+            }
+          - { name: web, context: ., file: web/Dockerfile }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: |
+            ghcr.io/${{ github.repository }}/${{ matrix.name }}:${{ github.sha }}
+            ghcr.io/${{ github.repository }}/${{ matrix.name }}:latest
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          provenance: false
+
+  # The whole system in containers, driven by a real browser.
+  e2e:
+    runs-on: ubuntu-latest
+    needs: [checks-node]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with: { node-version: latest, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: Start the stack
+        run: |
+          ./scripts/generate-secrets.sh .env
+          docker compose up -d --build --wait --wait-timeout 300 gateway
+          # Ready when the API answers (401 = up, but no API key sent).
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/tickets/ticket-types || true)
+            [ "$code" = 401 ] && exit 0
+            sleep 2
+          done
+          docker compose logs --no-color --tail=100; exit 1
+      - run: pnpm --filter @eticketing/e2e exec playwright install --with-deps chromium
+      - name: Playwright
+        run: |
+          set -a; . ./.env; set +a
+          E2E_ADMIN_EMAIL="$ADMIN_EMAIL" E2E_ADMIN_PASSWORD="$ADMIN_PASSWORD" pnpm --filter @eticketing/e2e test
+      - name: Service logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail=200
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: playwright-report, path: e2e/playwright-report/ }
+      - if: always()
+        run: docker compose down -v

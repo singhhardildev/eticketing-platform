@@ -1,0 +1,8 @@
+packages:
+  - services/payment-service
+  - web
+  - e2e
+
+# Only these packages may run install scripts (supply-chain hardening).
+allowBuilds:
+  esbuild: true

@@ -1,0 +1,19 @@
+# Root context is used by the payment-service and web images.
+**/node_modules/
+**/dist/
+**/coverage/
+**/.venv/
+**/bin/
+**/obj/
+.git/
+.husky/
+e2e/
+deploy/
+docs/
+services/ticket-service/
+services/ledger-service/
+**/*.pem
+**/*.key
+**/.env
+**/.env.*
+secrets/

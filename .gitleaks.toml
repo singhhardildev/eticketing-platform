@@ -1,0 +1,12 @@
+# Default gitleaks rules, plus one narrow exception: the automated test suites use fixed, fake keys
+# (e.g. pk_test_0123456789abcdef) so their requests can be signed. Nothing under these paths is a real secret.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake credentials in automated test fixtures"
+paths = [
+  '''^services/payment-service/test/''',
+  '''^services/ticket-service/tests/''',
+  '''^services/ledger-service/tests/''',
+]

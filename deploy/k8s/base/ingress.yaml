@@ -1,0 +1,31 @@
+# Path routing on one origin. /internal/* is never routed, so internal endpoints are unreachable from outside.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: eticketing
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - {
+              path: /api/tickets,
+              pathType: Prefix,
+              backend: { service: { name: ticket-service, port: { name: http } } },
+            }
+          - {
+              path: /api/auth,
+              pathType: Prefix,
+              backend: { service: { name: ticket-service, port: { name: http } } },
+            }
+          - {
+              path: /api/payments,
+              pathType: Prefix,
+              backend: { service: { name: payment-service, port: { name: http } } },
+            }
+          - {
+              path: /api/ledger,
+              pathType: Prefix,
+              backend: { service: { name: ledger-service, port: { name: http } } },
+            }
+          - { path: /, pathType: Prefix, backend: { service: { name: web, port: { name: http } } } }

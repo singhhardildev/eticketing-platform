@@ -1,0 +1,19 @@
+# K3s ships Traefik. Trust X-Real-IP / X-Forwarded-For from the private networks between the host's
+# nginx and Traefik, so rate limits and logs see the visitor's address, not the proxy's.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    ports:
+      web:
+        forwardedHeaders:
+          trustedIPs:
+            - 10.0.0.0/8
+            - 172.16.0.0/12
+            - 192.168.0.0/16
+    logs:
+      access:
+        enabled: false

@@ -1,0 +1,29 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: eticketing
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - ticket-service.yaml
+  - payment-service.yaml
+  - ledger-service.yaml
+  - web.yaml
+  - ingress.yaml
+  - network-policies.yaml
+configMapGenerator:
+  # Single source of truth: the same script compose uses (build with --load-restrictor LoadRestrictionsNone).
+  - name: postgres-init
+    files:
+      - 01-databases.sh=../../../db/init/01-databases.sh
+  - name: ticket-config
+    literals:
+      - ORDER_HOLD_MINUTES=10
+      - EXPIRY_SWEEP_SECONDS=30
+  - name: payment-config
+    literals:
+      - TICKET_SERVICE_URL=http://ticket-service:8080
+      - TICKET_SERVICE_CLIENT_ID=payment-service
+      - LEDGER_SERVICE_URL=http://ledger-service:8080
+      - LEDGER_SERVICE_CLIENT_ID=payment-service
+      - QR_SETTLE_SECONDS=8
+      - LOG_LEVEL=info

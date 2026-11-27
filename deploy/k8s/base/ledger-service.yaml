@@ -1,0 +1,77 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledger-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: ledger-service }
+  template:
+    metadata:
+      labels: { app: ledger-service, tier: api }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # Migrations run as the schema owner; the API below connects as ledger_app (SELECT + INSERT only).
+        - name: migrate
+          image: eticketing/ledger-service
+          command: ['alembic', '-c', '/app/alembic.ini', 'upgrade', 'head']
+          env:
+            - name: LEDGER_OWNER_PASSWORD
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: LEDGER_OWNER_PASSWORD } }
+            - name: LEDGER_MIGRATIONS_DB_URL
+              value: postgresql+psycopg://ledger:$(LEDGER_OWNER_PASSWORD)@postgres:5432/ledger
+            - { name: LEDGER_APP_ROLE, value: ledger_app }
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { memory: 192Mi }
+      containers:
+        - name: api
+          image: eticketing/ledger-service
+          env:
+            - name: LEDGER_APP_PASSWORD
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: LEDGER_APP_PASSWORD } }
+            - name: LEDGER_DB_URL
+              value: postgresql+psycopg://ledger_app:$(LEDGER_APP_PASSWORD)@postgres:5432/ledger
+            - name: LEDGER_INTERNAL_SECRET
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: LEDGER_INTERNAL_SECRET } }
+            - name: INTERNAL_CLIENTS
+              value: payment-service:$(LEDGER_INTERNAL_SECRET)
+            - name: ADMIN_JWT_PUBLIC_KEY
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: ADMIN_JWT_PUBLIC_KEY } }
+            - name: LEDGER_SIGNING_KEY
+              valueFrom: { secretKeyRef: { name: eticketing-secrets, key: LEDGER_SIGNING_KEY } }
+          ports:
+            - { containerPort: 8080, name: http }
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            initialDelaySeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { memory: 256Mi }
+          securityContext: *locked
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ledger-service
+spec:
+  selector: { app: ledger-service }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
